@@ -154,15 +154,18 @@ fn test_aes_ciphers() {
     for test_vector in aes_test_vectors() {
         match test_vector.key.len() {
             16 => {
-                let cipher = Aes128::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes128::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             24 => {
-                let cipher = Aes192::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes192::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             32 => {
-                let cipher = Aes256::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes256::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             _ => panic!("Invalid key length"),
@@ -184,20 +187,21 @@ fn test_cipher<T: AesBlockCipher>(cipher: T, plaintext: &Vec<u8>, ciphertext: &V
 #[test]
 fn test_aes_cbc_ciphers() {
     for test_vector in aes_cbc_test_vectors() {
+        let iv = test_vector.iv.as_slice().try_into().unwrap();
         match test_vector.key.len() {
             16 => {
-                let cipher =
-                    Aes128Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes128Cbc::new(key, iv);
                 test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             24 => {
-                let cipher =
-                    Aes192Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes192Cbc::new(key, iv);
                 test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             32 => {
-                let cipher =
-                    Aes256Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes256Cbc::new(key, iv);
                 test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             _ => panic!("Invalid key length"),
