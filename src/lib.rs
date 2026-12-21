@@ -28,11 +28,11 @@
 //! Pkcs7::pad(plaintext.as_mut_slice(), message.len(), AES_PADDING_BLOCK_SIZE).unwrap();
 //! let mut ciphertext = vec![0u8; padded_buffer_length];
 //!
-//! let cipher = Aes128Cbc::new(&key, &iv);
-//! cipher.encrypt(plaintext.as_slice(), ciphertext.as_mut_slice()).unwrap();
+//! let cipher = Aes128Cbc::new(&key);
+//! cipher.encrypt(&iv, plaintext.as_slice(), ciphertext.as_mut_slice()).unwrap();
 //!
 //! let mut deciphered = vec![0u8; padded_buffer_length];
-//! cipher.decrypt(ciphertext.as_slice(), deciphered.as_mut_slice()).unwrap();
+//! cipher.decrypt(&iv, ciphertext.as_slice(), deciphered.as_mut_slice()).unwrap();
 //! let unpadded_result = Pkcs7::unpad_with_block_size(deciphered.as_slice(), AES_PADDING_BLOCK_SIZE).unwrap();
 //! assert_eq!(message.as_slice(), unpadded_result);
 //! ```
@@ -48,11 +48,11 @@ mod error;
 mod padding;
 
 use ctaes_ffi::{
-    AES128_CBC_ctx, AES128_CBC_decrypt, AES128_CBC_encrypt, AES128_CBC_init, AES128_ctx,
-    AES128_decrypt, AES128_encrypt, AES128_init, AES192_CBC_ctx, AES192_CBC_decrypt,
-    AES192_CBC_encrypt, AES192_CBC_init, AES192_ctx, AES192_decrypt, AES192_encrypt, AES192_init,
-    AES256_CBC_ctx, AES256_CBC_decrypt, AES256_CBC_encrypt, AES256_CBC_init, AES256_ctx,
-    AES256_decrypt, AES256_encrypt, AES256_init, FfiAesCbcCipher, FfiAesCipher,
+    AES128_CBC_ctx, AES128_CBC_decrypt, AES128_CBC_encrypt, AES128_ctx, AES128_decrypt,
+    AES128_encrypt, AES128_init, AES192_CBC_ctx, AES192_CBC_decrypt, AES192_CBC_encrypt,
+    AES192_ctx, AES192_decrypt, AES192_encrypt, AES192_init, AES256_CBC_ctx, AES256_CBC_decrypt,
+    AES256_CBC_encrypt, AES256_ctx, AES256_decrypt, AES256_encrypt, AES256_init, FfiAesCbcCipher,
+    FfiAesCipher,
 };
 pub use error::Error;
 pub use padding::{Padding, Pkcs7, ZeroPadding};
@@ -217,9 +217,23 @@ impl Aes256 {
 
 impl AesBlockCipher for Aes256 {}
 
-/// Trait that implements the common `encrypt` and `decrypt` methods for all AES-CBC ciphers
+/// Trait that implements the common `encrypt` and `decrypt` methods for all AES-CBC ciphers.
+///
+/// CBC ciphers are stateless: each `encrypt` or `decrypt` call processes one complete
+/// message using the IV passed to that call.
+///
+/// One instance may be reused across multiple messages, but every `encrypt` call must
+/// use a fresh IV; never reuse an IV with the same key.
 pub trait AesCbcBlockCipher: FfiAesCbcCipher {
-    fn encrypt(&self, plaintext: &[u8], ciphertext: &mut [u8]) -> Result<(), Error> {
+    /// Encrypt whole blocks of one complete message using `iv`.
+    ///
+    /// Output must be at least as long as input; trailing output bytes are unchanged.
+    fn encrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        plaintext: &[u8],
+        ciphertext: &mut [u8],
+    ) -> Result<(), Error> {
         if plaintext.len() % AES_BLOCK_SIZE != 0 {
             return Err(Error::NonBlockSizeAlignedBuffer);
         }
@@ -228,16 +242,21 @@ pub trait AesCbcBlockCipher: FfiAesCbcCipher {
         }
 
         let num_blocks = plaintext.len() / AES_BLOCK_SIZE;
-        self.ffi_encrypt(num_blocks, ciphertext, plaintext);
+        self.ffi_encrypt(iv, num_blocks, ciphertext, plaintext);
 
         Ok(())
     }
 
-    /// Decrypt the contents of `ciphertext` and place the result in `plaintext`.
+    /// Decrypt whole blocks of one complete message using `iv` and place the result in `plaintext`.
     ///
     /// `ciphertext` must contain whole AES blocks. `plaintext` must be at least as long
     /// as `ciphertext`; any remaining bytes in `plaintext` are left unchanged.
-    fn decrypt(&self, ciphertext: &[u8], plaintext: &mut [u8]) -> Result<(), Error> {
+    fn decrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        ciphertext: &[u8],
+        plaintext: &mut [u8],
+    ) -> Result<(), Error> {
         if ciphertext.len() % AES_BLOCK_SIZE != 0 {
             return Err(Error::NonBlockSizeAlignedBuffer);
         }
@@ -246,29 +265,37 @@ pub trait AesCbcBlockCipher: FfiAesCbcCipher {
         }
 
         let num_blocks = ciphertext.len() / AES_BLOCK_SIZE;
-        self.ffi_decrypt(num_blocks, plaintext, ciphertext);
+        self.ffi_decrypt(iv, num_blocks, plaintext, ciphertext);
 
         Ok(())
     }
 }
 
 /// 128-bit AES-CBC cipher
-pub struct Aes128Cbc<'a> {
-    key: &'a [u8; AES128_KEY_LENGTH],
-    iv: &'a [u8; AES_BLOCK_SIZE],
+pub struct Aes128Cbc {
+    context: AES128_ctx,
 }
 
-impl<'a> Aes128Cbc<'a> {
-    pub fn new(key: &'a [u8; AES128_KEY_LENGTH], iv: &'a [u8; AES_BLOCK_SIZE]) -> Self {
-        Self { key, iv }
+impl Aes128Cbc {
+    pub fn new(key: &[u8; AES128_KEY_LENGTH]) -> Self {
+        let mut context = AES128_ctx::default();
+        unsafe {
+            AES128_init(&mut context, key.as_ptr());
+        }
+        Self { context }
     }
 }
 
-impl FfiAesCbcCipher for Aes128Cbc<'_> {
-    fn ffi_decrypt(&self, num_blocks: usize, plaintext: &mut [u8], ciphertext: &[u8]) {
-        let mut context = AES128_CBC_ctx::default();
+impl FfiAesCbcCipher for Aes128Cbc {
+    fn ffi_decrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        plaintext: &mut [u8],
+        ciphertext: &[u8],
+    ) {
+        let mut context = AES128_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES128_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES128_CBC_decrypt(
                 &mut context,
                 num_blocks,
@@ -278,10 +305,15 @@ impl FfiAesCbcCipher for Aes128Cbc<'_> {
         }
     }
 
-    fn ffi_encrypt(&self, num_blocks: usize, ciphertext: &mut [u8], plaintext: &[u8]) {
-        let mut context = AES128_CBC_ctx::default();
+    fn ffi_encrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        ciphertext: &mut [u8],
+        plaintext: &[u8],
+    ) {
+        let mut context = AES128_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES128_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES128_CBC_encrypt(
                 &mut context,
                 num_blocks,
@@ -292,25 +324,33 @@ impl FfiAesCbcCipher for Aes128Cbc<'_> {
     }
 }
 
-impl AesCbcBlockCipher for Aes128Cbc<'_> {}
+impl AesCbcBlockCipher for Aes128Cbc {}
 
 /// 192-bit AES-CBC cipher
-pub struct Aes192Cbc<'a> {
-    key: &'a [u8; AES192_KEY_LENGTH],
-    iv: &'a [u8; AES_BLOCK_SIZE],
+pub struct Aes192Cbc {
+    context: AES192_ctx,
 }
 
-impl<'a> Aes192Cbc<'a> {
-    pub fn new(key: &'a [u8; AES192_KEY_LENGTH], iv: &'a [u8; AES_BLOCK_SIZE]) -> Self {
-        Self { key, iv }
+impl Aes192Cbc {
+    pub fn new(key: &[u8; AES192_KEY_LENGTH]) -> Self {
+        let mut context = AES192_ctx::default();
+        unsafe {
+            AES192_init(&mut context, key.as_ptr());
+        }
+        Self { context }
     }
 }
 
-impl FfiAesCbcCipher for Aes192Cbc<'_> {
-    fn ffi_decrypt(&self, num_blocks: usize, plaintext: &mut [u8], ciphertext: &[u8]) {
-        let mut context = AES192_CBC_ctx::default();
+impl FfiAesCbcCipher for Aes192Cbc {
+    fn ffi_decrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        plaintext: &mut [u8],
+        ciphertext: &[u8],
+    ) {
+        let mut context = AES192_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES192_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES192_CBC_decrypt(
                 &mut context,
                 num_blocks,
@@ -320,10 +360,15 @@ impl FfiAesCbcCipher for Aes192Cbc<'_> {
         }
     }
 
-    fn ffi_encrypt(&self, num_blocks: usize, ciphertext: &mut [u8], plaintext: &[u8]) {
-        let mut context = AES192_CBC_ctx::default();
+    fn ffi_encrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        ciphertext: &mut [u8],
+        plaintext: &[u8],
+    ) {
+        let mut context = AES192_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES192_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES192_CBC_encrypt(
                 &mut context,
                 num_blocks,
@@ -334,25 +379,33 @@ impl FfiAesCbcCipher for Aes192Cbc<'_> {
     }
 }
 
-impl AesCbcBlockCipher for Aes192Cbc<'_> {}
+impl AesCbcBlockCipher for Aes192Cbc {}
 
 /// 256-bit AES-CBC cipher
-pub struct Aes256Cbc<'a> {
-    key: &'a [u8; AES256_KEY_LENGTH],
-    iv: &'a [u8; AES_BLOCK_SIZE],
+pub struct Aes256Cbc {
+    context: AES256_ctx,
 }
 
-impl<'a> Aes256Cbc<'a> {
-    pub fn new(key: &'a [u8; AES256_KEY_LENGTH], iv: &'a [u8; AES_BLOCK_SIZE]) -> Self {
-        Self { key, iv }
+impl Aes256Cbc {
+    pub fn new(key: &[u8; AES256_KEY_LENGTH]) -> Self {
+        let mut context = AES256_ctx::default();
+        unsafe {
+            AES256_init(&mut context, key.as_ptr());
+        }
+        Self { context }
     }
 }
 
-impl FfiAesCbcCipher for Aes256Cbc<'_> {
-    fn ffi_decrypt(&self, num_blocks: usize, plaintext: &mut [u8], ciphertext: &[u8]) {
-        let mut context = AES256_CBC_ctx::default();
+impl FfiAesCbcCipher for Aes256Cbc {
+    fn ffi_decrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        plaintext: &mut [u8],
+        ciphertext: &[u8],
+    ) {
+        let mut context = AES256_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES256_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES256_CBC_decrypt(
                 &mut context,
                 num_blocks,
@@ -362,10 +415,15 @@ impl FfiAesCbcCipher for Aes256Cbc<'_> {
         }
     }
 
-    fn ffi_encrypt(&self, num_blocks: usize, ciphertext: &mut [u8], plaintext: &[u8]) {
-        let mut context = AES256_CBC_ctx::default();
+    fn ffi_encrypt(
+        &self,
+        iv: &[u8; AES_BLOCK_SIZE],
+        num_blocks: usize,
+        ciphertext: &mut [u8],
+        plaintext: &[u8],
+    ) {
+        let mut context = AES256_CBC_ctx::new(&self.context, iv);
         unsafe {
-            AES256_CBC_init(&mut context, self.key.as_ptr(), self.iv.as_ptr());
             AES256_CBC_encrypt(
                 &mut context,
                 num_blocks,
@@ -376,7 +434,7 @@ impl FfiAesCbcCipher for Aes256Cbc<'_> {
     }
 }
 
-impl AesCbcBlockCipher for Aes256Cbc<'_> {}
+impl AesCbcBlockCipher for Aes256Cbc {}
 
 #[cfg(test)]
 mod test {
@@ -403,22 +461,30 @@ mod test {
             Ok(())
         ));
 
-        let cipher = Aes128Cbc::new(&[0u8; 16], &[0u8; 16]);
+        let iv = [0u8; 16];
+        let cipher = Aes128Cbc::new(&[0u8; 16]);
         assert!(matches!(
-            cipher.encrypt([0u8; 33].as_slice(), [0u8; 33].as_mut_slice()),
+            cipher.encrypt(&iv, [0u8; 33].as_slice(), [0u8; 33].as_mut_slice()),
             Err(Error::NonBlockSizeAlignedBuffer)
         ));
         assert!(matches!(
-            cipher.encrypt([0u8; 64].as_slice(), [0u8; 32].as_mut_slice()),
+            cipher.encrypt(&iv, [0u8; 64].as_slice(), [0u8; 32].as_mut_slice()),
             Err(Error::InsufficientBufferSize)
         ));
         assert!(matches!(
-            cipher.decrypt([0u8; 64].as_slice(), [0u8; 32].as_mut_slice()),
+            cipher.decrypt(&iv, [0u8; 64].as_slice(), [0u8; 32].as_mut_slice()),
             Err(Error::InsufficientBufferSize)
         ));
-        assert!(matches!(cipher.decrypt([0u8; 0].as_slice(), [0u8; 32768].as_mut_slice()), Ok(())));
         assert!(matches!(
-            cipher.decrypt([0u8; crate::AES_BLOCK_SIZE].as_slice(), [0u8; 32768].as_mut_slice()),
+            cipher.decrypt(&iv, [0u8; 0].as_slice(), [0u8; 32768].as_mut_slice()),
+            Ok(())
+        ));
+        assert!(matches!(
+            cipher.decrypt(
+                &iv,
+                [0u8; crate::AES_BLOCK_SIZE].as_slice(),
+                [0u8; 32768].as_mut_slice()
+            ),
             Ok(())
         ));
     }
