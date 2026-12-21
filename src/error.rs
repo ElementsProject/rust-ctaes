@@ -15,8 +15,10 @@ pub enum Error {
     NonBlockSizeAlignedBuffer,
     #[error("Output buffer is not big enough to hold the result of processing input")]
     InsufficientBufferSize,
-    #[error("Buffer not large enough to accomodate padded buffer")]
+    #[error("Buffer not large enough to accommodate padded buffer")]
     PaddedBufferTooSmall,
-    #[error("Unable to unpad buffer: {0}")]
-    UnpadError(String),
+    #[error("Invalid PKCS7 padding")]
+    InvalidPadding,
+    #[error("Buffer to unpad is empty")]
+    UnpadBufferEmpty,
 }

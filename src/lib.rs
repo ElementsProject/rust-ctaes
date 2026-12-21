@@ -15,18 +15,17 @@
 //! # Examples
 //!
 //! ```
-//! extern crate hex_conservative;
 //! use hex_conservative::FromHex;
-//! use ctaes_rs::{Padding, Pkcs7, AesCbcBlockCipher, Aes128Cbc};
+//! use ctaes_rs::{Padding, Pkcs7, AesCbcBlockCipher, Aes128Cbc, AES_PADDING_BLOCK_SIZE};
 //!
 //! let key = <[u8; 16]>::from_hex("2b7e151628aed2a6abf7158809cf4f3c").unwrap();
 //! let iv = <[u8; 16]>::from_hex("000102030405060708090a0b0c0d0e0f").unwrap();
 //! let message = <Vec<u8>>::from_hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710").unwrap();
 //!
-//! let padded_buffer_length = Pkcs7::padded_buffer_length(message.len(), 16);
+//! let padded_buffer_length = Pkcs7::padded_buffer_length(message.len(), AES_PADDING_BLOCK_SIZE).unwrap();
 //! let mut plaintext = vec![0u8; padded_buffer_length];
 //! plaintext[0..message.len()].copy_from_slice(message.as_slice());
-//! Pkcs7::pad(plaintext.as_mut_slice(), message.len(), 16).unwrap();
+//! Pkcs7::pad(plaintext.as_mut_slice(), message.len(), AES_PADDING_BLOCK_SIZE).unwrap();
 //! let mut ciphertext = vec![0u8; padded_buffer_length];
 //!
 //! let cipher = Aes128Cbc::new(key.as_slice(), iv.as_slice()).unwrap();
@@ -34,7 +33,7 @@
 //!
 //! let mut deciphered = vec![0u8; padded_buffer_length];
 //! cipher.decrypt(ciphertext.as_slice(), deciphered.as_mut_slice()).unwrap();
-//! let unpadded_result = Pkcs7::unpad(deciphered.as_slice()).unwrap();
+//! let unpadded_result = Pkcs7::unpad_with_block_size(deciphered.as_slice(), AES_PADDING_BLOCK_SIZE).unwrap();
 //! assert_eq!(message.as_slice(), unpadded_result);
 //! ```
 //!
@@ -42,6 +41,7 @@
 extern crate thiserror;
 extern crate zeroize;
 
+mod constant_time;
 #[allow(non_snake_case)]
 mod ctaes_ffi;
 mod error;
@@ -56,11 +56,16 @@ use ctaes_ffi::{
 };
 pub use error::Error;
 pub use padding::{Padding, Pkcs7, ZeroPadding};
+use std::num::NonZeroU8;
 
 pub const AES128_KEY_LENGTH: usize = 16;
 pub const AES192_KEY_LENGTH: usize = 24;
 pub const AES256_KEY_LENGTH: usize = 32;
 pub const AES_BLOCK_SIZE: usize = 16;
+pub const AES_PADDING_BLOCK_SIZE: NonZeroU8 = match NonZeroU8::new(16) {
+    Some(n) => n,
+    None => panic!("block size must be nonzero"),
+};
 
 /// Trait that implements the common `encrypt` and `decrypt` methods for all AES ciphers
 pub trait AesBlockCipher: FfiAesCipher {
