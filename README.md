@@ -18,3 +18,9 @@ authentication scheme to avoid chosen-ciphertext and chosen-plaintext attacks.
 
 # Compatibility
 This crate requires Rust 1.63.0 or later.
+
+# License
+This crate is licensed under the MIT license (see `COPYING`), except for
+`src/constant_time.rs`, which contains code derived from the
+[subtle](https://github.com/dalek-cryptography/subtle) crate and is licensed under
+the BSD-3-Clause license reproduced at the top of that file.

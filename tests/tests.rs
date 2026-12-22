@@ -1,8 +1,8 @@
 /*********************************************************************
-* Copyright (c) 2023 Blockstream                                     *
-* Distributed under the MIT software license, see the accompanying   *
-* file COPYING or https://opensource.org/licenses/mit-license.php.   *
-**********************************************************************/
+ * Copyright (c) 2023 Blockstream                                     *
+ * Distributed under the MIT software license, see the accompanying   *
+ * file COPYING or https://opensource.org/licenses/mit-license.php.   *
+ **********************************************************************/
 
 extern crate hex_conservative;
 
@@ -154,15 +154,18 @@ fn test_aes_ciphers() {
     for test_vector in aes_test_vectors() {
         match test_vector.key.len() {
             16 => {
-                let cipher = Aes128::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes128::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             24 => {
-                let cipher = Aes192::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes192::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             32 => {
-                let cipher = Aes256::new(test_vector.key.as_slice()).unwrap();
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes256::new(key);
                 test_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
             }
             _ => panic!("Invalid key length"),
@@ -184,34 +187,79 @@ fn test_cipher<T: AesBlockCipher>(cipher: T, plaintext: &Vec<u8>, ciphertext: &V
 #[test]
 fn test_aes_cbc_ciphers() {
     for test_vector in aes_cbc_test_vectors() {
+        let iv = test_vector.iv.as_slice().try_into().unwrap();
         match test_vector.key.len() {
             16 => {
-                let cipher =
-                    Aes128Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
-                test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes128Cbc::new(key);
+                test_cbc_cipher(&cipher, iv, &test_vector.plaintext, &test_vector.ciphertext);
             }
             24 => {
-                let cipher =
-                    Aes192Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
-                test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes192Cbc::new(key);
+                test_cbc_cipher(&cipher, iv, &test_vector.plaintext, &test_vector.ciphertext);
             }
             32 => {
-                let cipher =
-                    Aes256Cbc::new(test_vector.key.as_slice(), test_vector.iv.as_slice()).unwrap();
-                test_cbc_cipher(cipher, &test_vector.plaintext, &test_vector.ciphertext);
+                let key = test_vector.key.as_slice().try_into().unwrap();
+                let cipher = Aes256Cbc::new(key);
+                test_cbc_cipher(&cipher, iv, &test_vector.plaintext, &test_vector.ciphertext);
             }
             _ => panic!("Invalid key length"),
         };
     }
 }
 
-fn test_cbc_cipher<T: AesCbcBlockCipher>(cipher: T, plaintext: &Vec<u8>, ciphertext: &Vec<u8>) {
+fn test_cbc_cipher<T: AesCbcBlockCipher>(
+    cipher: &T,
+    iv: &[u8; 16],
+    plaintext: &[u8],
+    ciphertext: &[u8],
+) {
     let mut ciphered = vec![0u8; plaintext.len()];
     let mut deciphered = vec![0u8; plaintext.len()];
 
-    cipher.encrypt(plaintext.as_slice(), ciphered.as_mut_slice()).unwrap();
-    assert_eq!(ciphered.as_slice(), ciphertext.as_slice());
+    cipher.encrypt(iv, plaintext, ciphered.as_mut_slice()).unwrap();
+    assert_eq!(ciphered.as_slice(), ciphertext);
 
-    cipher.decrypt(ciphered.as_slice(), deciphered.as_mut_slice()).unwrap();
-    assert_eq!(deciphered.as_slice(), plaintext.as_slice());
+    // Same instance can decrypt using the same IV.
+    cipher.decrypt(iv, ciphered.as_slice(), deciphered.as_mut_slice()).unwrap();
+    assert_eq!(deciphered.as_slice(), plaintext);
+
+    // Statelessness: encrypting again with the same IV reproduces the vector,
+    // and an intervening call with a different IV does not alter subsequent calls.
+    let mut other_iv = *iv;
+    other_iv[0] ^= 0xff;
+    let mut other_ciphered = vec![0u8; plaintext.len()];
+    cipher.encrypt(&other_iv, plaintext, other_ciphered.as_mut_slice()).unwrap();
+    assert_ne!(&other_ciphered[..16], &ciphertext[..16]);
+
+    let mut ciphered_again = vec![0u8; plaintext.len()];
+    cipher.encrypt(iv, plaintext, ciphered_again.as_mut_slice()).unwrap();
+    assert_eq!(ciphered_again.as_slice(), ciphertext);
+
+    let mut deciphered_again = vec![0u8; plaintext.len()];
+    cipher.decrypt(iv, ciphertext, deciphered_again.as_mut_slice()).unwrap();
+    assert_eq!(deciphered_again.as_slice(), plaintext);
+
+    // Empty and rejected calls must leave the output buffer untouched.
+    let mut untouched = [0xa5; 17];
+    cipher.encrypt(iv, &[], &mut untouched).unwrap();
+    cipher.decrypt(iv, &[], &mut untouched).unwrap();
+    assert!(matches!(
+        cipher.encrypt(iv, &[0; 1], &mut untouched),
+        Err(ctaes_rs::Error::NonBlockSizeAlignedBuffer)
+    ));
+    assert!(matches!(
+        cipher.decrypt(iv, &[0; 1], &mut untouched),
+        Err(ctaes_rs::Error::NonBlockSizeAlignedBuffer)
+    ));
+    assert!(matches!(
+        cipher.encrypt(iv, &[0; 32], &mut untouched),
+        Err(ctaes_rs::Error::InsufficientBufferSize)
+    ));
+    assert!(matches!(
+        cipher.decrypt(iv, &[0; 32], &mut untouched),
+        Err(ctaes_rs::Error::InsufficientBufferSize)
+    ));
+    assert_eq!(untouched, [0xa5; 17]);
 }

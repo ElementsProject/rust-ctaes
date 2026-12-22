@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 
 // FFI interface to the c ctaes library
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AES_state {
     slice: [u16; 8usize],
 }
@@ -19,19 +19,19 @@ impl Drop for AES_state {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AES128_ctx {
     rk: [AES_state; 11usize],
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AES192_ctx {
     rk: [AES_state; 13usize],
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AES256_ctx {
     rk: [AES_state; 15usize],
 }
@@ -41,6 +41,12 @@ pub(crate) struct AES256_ctx {
 pub(crate) struct AES128_CBC_ctx {
     ctx: AES128_ctx,
     iv: [u8; 16usize],
+}
+
+impl AES128_CBC_ctx {
+    pub(crate) fn new(ctx: &AES128_ctx, iv: &[u8; 16]) -> Self {
+        Self { ctx: ctx.clone(), iv: *iv }
+    }
 }
 
 impl Drop for AES128_CBC_ctx {
@@ -56,6 +62,12 @@ pub(crate) struct AES192_CBC_ctx {
     iv: [u8; 16usize],
 }
 
+impl AES192_CBC_ctx {
+    pub(crate) fn new(ctx: &AES192_ctx, iv: &[u8; 16]) -> Self {
+        Self { ctx: ctx.clone(), iv: *iv }
+    }
+}
+
 impl Drop for AES192_CBC_ctx {
     fn drop(&mut self) {
         self.iv.zeroize();
@@ -67,6 +79,12 @@ impl Drop for AES192_CBC_ctx {
 pub(crate) struct AES256_CBC_ctx {
     ctx: AES256_ctx,
     iv: [u8; 16usize],
+}
+
+impl AES256_CBC_ctx {
+    pub(crate) fn new(ctx: &AES256_ctx, iv: &[u8; 16]) -> Self {
+        Self { ctx: ctx.clone(), iv: *iv }
+    }
 }
 
 impl Drop for AES256_CBC_ctx {
@@ -123,12 +141,6 @@ extern "C" {
         cipher16: *const ::std::os::raw::c_uchar,
     );
 
-    pub(crate) fn AES128_CBC_init(
-        ctx: *mut AES128_CBC_ctx,
-        key16: *const ::std::os::raw::c_uchar,
-        iv: *const u8,
-    );
-
     pub(crate) fn AES128_CBC_encrypt(
         ctx: *mut AES128_CBC_ctx,
         blocks: usize,
@@ -143,12 +155,6 @@ extern "C" {
         encrypted: *const ::std::os::raw::c_uchar,
     );
 
-    pub(crate) fn AES192_CBC_init(
-        ctx: *mut AES192_CBC_ctx,
-        key16: *const ::std::os::raw::c_uchar,
-        iv: *const u8,
-    );
-
     pub(crate) fn AES192_CBC_encrypt(
         ctx: *mut AES192_CBC_ctx,
         blocks: usize,
@@ -161,12 +167,6 @@ extern "C" {
         blocks: usize,
         plain: *mut ::std::os::raw::c_uchar,
         encrypted: *const ::std::os::raw::c_uchar,
-    );
-
-    pub(crate) fn AES256_CBC_init(
-        ctx: *mut AES256_CBC_ctx,
-        key16: *const ::std::os::raw::c_uchar,
-        iv: *const u8,
     );
 
     pub(crate) fn AES256_CBC_encrypt(
@@ -193,6 +193,18 @@ pub trait FfiAesCipher {
 
 /// A sealed trait defining the interface of an AES-CBC cipher
 pub trait FfiAesCbcCipher: Sized {
-    fn ffi_decrypt(&self, num_blocks: usize, plaintext: &mut [u8], ciphertext: &[u8]);
-    fn ffi_encrypt(&self, num_blocks: usize, ciphertext: &mut [u8], plaintext: &[u8]);
+    fn ffi_decrypt(
+        &self,
+        iv: &[u8; 16],
+        num_blocks: usize,
+        plaintext: &mut [u8],
+        ciphertext: &[u8],
+    );
+    fn ffi_encrypt(
+        &self,
+        iv: &[u8; 16],
+        num_blocks: usize,
+        ciphertext: &mut [u8],
+        plaintext: &[u8],
+    );
 }
